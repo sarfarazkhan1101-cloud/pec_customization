@@ -442,6 +442,11 @@ OPPORTUNITY_PIPELINE_FIELDS = _chain(
 			"fieldtype": "Attach",
 			"description": "Commercial document. Never copied to the Project.",
 		},
+		{
+			"fieldname": "pew_proposal_submitted_on",
+			"label": "Proposal Submitted Date",
+			"fieldtype": "Date",
+		},
 		_column("pew_stage5_cb1"),
 		{
 			"fieldname": "pew_emd_status",
