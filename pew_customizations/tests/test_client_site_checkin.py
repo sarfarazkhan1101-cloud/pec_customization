@@ -1,4 +1,5 @@
-"""Client Site Visit on the Frappe HR check-in (hr/employee_checkin.py, hr/pwa.py).
+"""Client Site Visit, and visit vs internal employees, on the Frappe HR check-in (hr/employee_checkin.py,
+hr/pwa.py).
 
 The scenario tests drive HRMS's own Employee Checkin and attendance processing, so they are skipped on
 a site without HRMS; the coordinate and page-script tests run anywhere.
@@ -7,6 +8,7 @@ Run: CI=1 bench --site <site> run-tests --module pew_customizations.tests.test_c
 Everything is rolled back after the run.
 """
 
+import glob
 import json
 from types import SimpleNamespace
 from unittest import SkipTest
@@ -22,9 +24,15 @@ from pew_customizations.hr.employee_checkin import (
 	CLIENT_SITE_FIELD,
 	EmployeeCheckinClientSite,
 	is_allowed,
+	location_required,
 	validate_client_site_coordinates,
 )
-from pew_customizations.hr.pwa import SCRIPT, add_client_site_script, client_site_visit_allowed
+from pew_customizations.hr.pwa import (
+	SCRIPT,
+	add_client_site_script,
+	client_site_visit_allowed,
+	get_hr_settings,
+)
 
 # The office (a Shift Location with a 200 m radius) and points around it, as (latitude, longitude)
 OFFICE = (18.5204, 73.8567)
@@ -33,8 +41,8 @@ OUTSIDE_OFFICE = (18.5294, 73.8567)  # ~1 km away
 CLIENT_SITE = (18.6554, 73.8567)  # ~15 km away
 OTHER_CLIENT_SITE = (18.4529, 73.8652)  # ~7.5 km away
 
-USER = "pew.test.clientsite.employee@example.com"  # HR allows this employee client site visits
-OTHER_USER = "pew.test.clientsite.other@example.com"  # this one not
+USER = "pew.test.clientsite.employee@example.com"  # a visit employee: HR allows client site visits
+OTHER_USER = "pew.test.clientsite.other@example.com"  # an internal employee: not allowed
 PREFIX = "PEW Client Site Test"
 
 
@@ -105,6 +113,20 @@ class TestHrmsPageScript(IntegrationTestCase):
 	def test_no_response(self):
 		# after an earlier failure the hook may get no response at all
 		add_client_site_script(response=None, request=SimpleNamespace(path="/hrms"))
+
+	def test_hrms_app_still_asks_for_its_settings_the_same_way(self):
+		"""Fails if an HRMS update renames the settings call the page script redirects, which would
+		bring back the location request for internal employees (the server would still not need one)."""
+		if not frappe.db.exists("DocType", "Employee Checkin"):
+			self.skipTest("Frappe HR (hrms) is not installed on this site")
+		from hrms.api import get_hr_settings as hrms_get_hr_settings
+
+		self.assertIn("allow_geolocation_tracking", hrms_get_hr_settings())
+		bundle = glob.glob(frappe.get_app_path("hrms", "public", "frontend", "assets", "*.js"))
+		self.assertTrue(bundle, "the Frappe HR app is not built")
+		self.assertTrue(
+			any("hrms.api.get_hr_settings" in open(path, encoding="utf-8").read() for path in bundle)
+		)
 
 
 class TestClientSiteCheckin(IntegrationTestCase):
@@ -358,7 +380,7 @@ class TestClientSiteCheckin(IntegrationTestCase):
 
 	def test_f_only_allowed_employees_may_tick_it(self):
 		day = self.day(2)
-		self.checkin(day, "09:00:00", "IN", NEAR_OFFICE, employee=self.other)  # office as before
+		self.checkin(day, "09:00:00", "IN", NEAR_OFFICE, employee=self.other)  # an internal employee
 		with self.set_user(OTHER_USER), self.assertRaisesRegex(frappe.ValidationError, "not enabled"):
 			frappe.client.insert(_checkin_dict(self.other, day, "12:00:00", "OUT", CLIENT_SITE, 1))
 		with self.assertRaisesRegex(frappe.ValidationError, "not enabled"):  # entered by HR in the desk
@@ -418,6 +440,89 @@ class TestClientSiteCheckin(IntegrationTestCase):
 		client_in.set(CLIENT_SITE_FIELD, 0)
 		with self.assertRaises(frappe.ValidationError):
 			client_in.save()
+
+	# internal employees: no location ----------------------------------------------------------
+
+	def test_g_internal_employee_checks_in_without_a_location(self):
+		from hrms.hr.doctype.employee_checkin.employee_checkin import CheckinRadiusExceededError
+
+		day = self.day(13)
+		# as the app sends it when it was told not to ask: 0, 0 (and the server's clock as the time)
+		server_clock = patch(
+			"frappe.model.create_new.now_datetime", return_value=get_datetime(f"{day} 09:00:00")
+		)
+		with server_clock, self.set_user(OTHER_USER):
+			app_in = frappe.client.insert(_checkin_dict(self.other, day, "09:00:00", "IN", (0, 0), 0))
+		# HR in the desk, without coordinates, and with a far-away location that is not kept
+		desk_out = self.checkin(day, "13:00:00", "OUT", (None, None), employee=self.other)
+		far_in = self.checkin(day, "14:00:00", "IN", CLIENT_SITE, employee=self.other)
+
+		for name in (app_in["name"], desk_out.name, far_in.name):
+			doc = frappe.get_doc("Employee Checkin", name)
+			self.assertFalse(doc.latitude or doc.longitude or doc.geolocation)
+			self.assertEqual(doc.shift, self.shift.name)  # HRMS's other checks still ran
+
+		# the visit employee's same punches are refused as before: no location, or outside the office
+		with self.assertRaises(frappe.ValidationError):
+			self.checkin(day, "09:00:00", "IN", (0, 0))
+		with self.assertRaises(CheckinRadiusExceededError):
+			self.checkin(day, "09:00:00", "IN", CLIENT_SITE)
+
+	def test_g_internal_employee_cannot_flag_a_client_site_visit(self):
+		day = self.day(14)
+		with self.assertRaisesRegex(frappe.ValidationError, "not enabled"):
+			self.checkin(day, "09:00:00", "IN", CLIENT_SITE, client_site=1, employee=self.other)
+
+	def test_g_existing_check_ins_keep_their_location(self):
+		"""An employee who stops being a visit employee keeps the locations of earlier check-ins, and they
+		stay editable."""
+		day = self.day(15)
+		frappe.db.set_value("Employee", self.other, ALLOWED_FIELD, 1)
+		try:
+			visit = self.checkin(day, "09:00:00", "IN", NEAR_OFFICE, employee=self.other)
+		finally:
+			frappe.db.set_value("Employee", self.other, ALLOWED_FIELD, 0)
+
+		visit.reload()
+		visit.device_id = "Corrected by HR"
+		visit.save()
+		visit.reload()
+		self.assertEqual((visit.latitude, visit.longitude), NEAR_OFFICE)
+		self.assertTrue(visit.geolocation)
+
+	def test_g_app_asks_only_visit_employees_for_a_location(self):
+		from hrms.api import get_hr_settings as hrms_get_hr_settings
+
+		hrms_settings = hrms_get_hr_settings()
+		with self.set_user(USER):
+			self.assertEqual(get_hr_settings(), hrms_settings)
+		with self.set_user(OTHER_USER):
+			internal = get_hr_settings()
+		self.assertEqual(internal, {**hrms_settings, "allow_geolocation_tracking": 0})
+
+		# a user without an Employee record gets HRMS's answer (on hrtest.local even Administrator
+		# is linked to an employee)
+		no_employee = "pew.test.clientsite.noemployee@example.com"
+		frappe.get_doc(
+			{"doctype": "User", "email": no_employee, "first_name": "No Employee", "send_welcome_email": 0}
+		).insert(ignore_permissions=True)
+		with self.set_user(no_employee):
+			self.assertEqual(get_hr_settings(), hrms_settings)
+
+		frappe.db.set_single_value("HR Settings", "allow_geolocation_tracking", 0)
+		try:
+			with self.set_user(USER):
+				self.assertFalse(get_hr_settings()["allow_geolocation_tracking"])
+		finally:
+			frappe.db.set_single_value("HR Settings", "allow_geolocation_tracking", 1)
+
+	def test_g_everyone_needs_a_location_until_the_field_exists(self):
+		"""Between deploying the code and the migrate that creates the field, HRMS's rule applies."""
+		self.assertTrue(location_required(self.employee))
+		self.assertFalse(location_required(self.other))
+		meta = frappe.get_meta("Employee")
+		with patch.object(type(meta), "has_field", lambda self, fieldname: fieldname != ALLOWED_FIELD):
+			self.assertTrue(location_required(self.other))
 
 	def test_hrms_still_has_the_extended_method(self):
 		"""Fails if an HRMS update renames the geofence check, which would silently drop the bypass."""

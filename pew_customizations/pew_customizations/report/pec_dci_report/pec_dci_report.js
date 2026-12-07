@@ -10,9 +10,11 @@ frappe.query_reports["PEC DCI Report"] = {
 			options: "Project",
 			reqd: 1,
 			on_change(report) {
-				// Scope and Latest Code belong to one Project
-				pec_dci_load_codes(report).then(() => {
-					const stale = ["scope", "latest_code"].filter((f) => report.get_filter_value(f));
+				// Scope, Latest Code and Latest Revision belong to one Project
+				pec_dci_load_options(report).then(() => {
+					const stale = ["scope", "latest_code", "latest_revision"].filter((f) =>
+						report.get_filter_value(f)
+					);
 					if (stale.length) {
 						// refreshes the report once the last one is cleared
 						report.set_filter_value(Object.fromEntries(stale.map((f) => [f, ""])));
@@ -44,6 +46,12 @@ frappe.query_reports["PEC DCI Report"] = {
 			options: [""],
 		},
 		{
+			fieldname: "latest_revision",
+			label: __("Latest Revision"),
+			fieldtype: "Select",
+			options: [""],
+		},
+		{
 			fieldname: "latest_status",
 			label: __("Latest Status"),
 			fieldtype: "Select",
@@ -52,8 +60,6 @@ frappe.query_reports["PEC DCI Report"] = {
 	],
 
 	onload(report) {
-		pec_dci_load_codes(report);
-
 		// same right as Menu > Export; the server checks it again
 		if (frappe.model.can_export("Task")) {
 			report.page.add_inner_button(__("Download DCI (Client Format)"), () => {
@@ -71,6 +77,12 @@ frappe.query_reports["PEC DCI Report"] = {
 		}
 	},
 
+	// also runs after the first load: a code added on the Project, or a new revision, shows in the
+	// filters without reopening the report
+	after_refresh(report) {
+		pec_dci_load_options(report);
+	},
+
 	formatter(value, row, column, data, default_formatter) {
 		value = default_formatter(value, row, column, data);
 		if (column.fieldname === "document_name" && data && data.task) {
@@ -80,21 +92,35 @@ frappe.query_reports["PEC DCI Report"] = {
 	},
 };
 
-// Latest Code offers the selected Project's own Approval Codes
-function pec_dci_load_codes(report) {
-	const filter = report.get_filter("latest_code");
+// Latest Code offers the selected Project's own Approval Codes; Latest Revision R0 up to the highest
+// revision its documents have reached
+function pec_dci_load_options(report) {
 	const project = report.get_filter_value("project");
-	const set_options = (codes) => {
-		filter.df.options = ["", ...codes.map((d) => d.code)];
-		filter.refresh();
+	const set_options = ({ codes = [], revisions = [] } = {}) => {
+		// a reply that arrives after the Project was changed again is dropped
+		if ((report.get_filter_value("project") || "") !== (project || "")) return;
+		pec_dci_set_options(report, "latest_code", codes);
+		pec_dci_set_options(report, "latest_revision", revisions);
 	};
 
 	if (!project) {
-		set_options([]);
+		set_options();
 		return Promise.resolve();
 	}
 	return frappe
-		.xcall("pew_customizations.projects.approval_codes.get_approval_codes", { project })
-		.then((codes) => set_options(codes || []))
-		.catch(() => set_options([]));
+		.xcall(
+			"pew_customizations.pew_customizations.report.pec_dci_report.pec_dci_report.get_filter_options",
+			{ project }
+		)
+		.then((options) => set_options(options || {}))
+		.catch(() => set_options());
+}
+
+function pec_dci_set_options(report, fieldname, values) {
+	const filter = report.get_filter(fieldname);
+	const selected = report.get_filter_value(fieldname);
+	// the selected value stays in the list until it is cleared
+	if (selected && !values.includes(selected)) values = [...values, selected];
+	filter.df.options = ["", ...values];
+	filter.refresh();
 }

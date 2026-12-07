@@ -21,7 +21,12 @@ from pew_customizations.api.dci_export import build_dci_workbook, download_dci_x
 from pew_customizations.crm.config import DIRECT_INQUIRY
 from pew_customizations.crm.opportunity import create_project
 from pew_customizations.patches import migrate_dci_revisions_to_tasks as dci_patch
-from pew_customizations.pew_customizations.report.pec_dci_report.pec_dci_report import execute, get_dci_data
+from pew_customizations.pew_customizations.report.pec_dci_report.pec_dci_report import (
+	execute,
+	get_dci_data,
+	get_filter_options,
+	revisions_up_to,
+)
 from pew_customizations.projects.approval_codes import get_approval_codes
 from pew_customizations.projects.task_revisions import refresh_latest_fields
 
@@ -238,6 +243,31 @@ class TestTaskRevisions(IntegrationTestCase):
 		task.save()
 		self.assertEqual(task.pec_revisions[0].notes, "corrected by the administrator")
 
+	def test_revision_status_and_people_are_plain_entries(self):
+		"""Status, Assigned By and Completed By keep what is entered, on any revision; nothing else changes."""
+		project = self.new_project()
+		task = self.submit(self.new_task(project))
+		row = task.pec_revisions[0]
+		self.assertEqual((row.status, row.assigned_by, row.completed_by), ("Open", None, None))
+
+		row.update({"status": "Working", "assigned_by": MANAGER})
+		task.save(ignore_permissions=True)
+		self.assertEqual(task.pec_latest_status, "R0 Submitted – Awaiting Comments")
+
+		# R0 is locked once R1 exists, but these three stay editable on it
+		self.submit(self.answer(task, "3"))
+		frappe.set_user(ENGINEER)
+		task = frappe.get_doc("Task", task.name)
+		task.pec_revisions[0].update({"status": "Completed", "completed_by": DRAFTSMAN})
+		task.save()
+
+		task.reload()
+		row = task.pec_revisions[0]
+		self.assertEqual((row.status, row.assigned_by, row.completed_by), ("Completed", MANAGER, DRAFTSMAN))
+		self.assertEqual(task.pec_latest_status, "R1 Submitted – Awaiting Comments")
+		self.assertEqual(self.report_row(project, task).latest_status, "R1 Submitted – Awaiting Comments")
+		self.assertEqual(task.status, "Open")
+
 	def test_at_most_eleven_revisions(self):
 		task = self.new_task(self.new_project())
 		for _n in range(11):
@@ -369,6 +399,8 @@ class TestTaskRevisions(IntegrationTestCase):
 				"Code 2": 0,
 				"Code 3": 1,
 				"Code 4": 0,
+				"Revision R0": 2,
+				"Revision R1": 1,
 				"Not Submitted": 1,
 				"Awaiting Comments": 1,
 				"Total Documents": 4,
@@ -391,6 +423,64 @@ class TestTaskRevisions(IntegrationTestCase):
 		self.assertEqual(documents(latest_status="Awaiting Comments"), ["Foundation"])
 		self.assertEqual(documents(latest_status="Not Submitted"), ["Unnumbered"])
 		self.assertEqual(documents(latest_status="Code Received"), ["Isometric"])
+		self.assertEqual(documents(latest_revision="R0"), ["Isometric", "Foundation"])
+		self.assertEqual(documents(latest_revision="R1"), ["Layout"])
+		self.assertEqual(documents(latest_revision="R2"), [])
+
+	def test_revision_cards_run_up_to_the_highest_revision(self):
+		project = self.new_project()
+		task = self.new_task(project, "Isometric")
+		self.answer(self.submit(self.answer(self.submit(task), "3")), "3")
+		self.submit(task)  # R2, awaiting comments
+		self.answer(self.submit(self.new_task(project, "Layout")), "1")
+		self.new_task(project, "Unnumbered")
+
+		def cards(**filters):
+			summary = execute({"project": project.name, **filters})[4]
+			return {card["label"]: card["value"] for card in summary if card["label"].startswith("Revision")}
+
+		# R1 has no document now, but still shows between R0 and R2
+		self.assertEqual(cards(), {"Revision R0": 1, "Revision R1": 0, "Revision R2": 1})
+		# the cards count the documents shown, as the Code cards do
+		self.assertEqual(cards(latest_code="1"), {"Revision R0": 1})
+		self.assertEqual(cards(latest_status="Not Submitted"), {})
+
+		labels = [card["label"] for card in execute({"project": project.name})[4]]
+		self.assertEqual(labels[4:7], ["Revision R0", "Revision R1", "Revision R2"])
+		self.assertEqual(labels[-3:], ["Not Submitted", "Awaiting Comments", "Total Documents"])
+
+	def test_code_added_on_the_project_shows_in_the_report(self):
+		dci = self.dci_project()
+		project = frappe.get_doc("Project", dci.project.name)
+		project.append("pec_approval_codes", {"code": "5", "description": "Void"})
+		project.save(ignore_permissions=True)
+		self.answer(dci.awaiting, "5")
+
+		_columns, _rows, _message, chart, summary = execute({"project": project.name})
+		cards = {card["label"]: card["value"] for card in summary}
+		self.assertEqual(cards["Code 5"], 1)
+		self.assertEqual(cards["Awaiting Comments"], 0)
+		self.assertEqual(chart["data"]["labels"][-1], "Code 5")
+		self.assertEqual(
+			[row.document_name for row in get_dci_data({"project": project.name, "latest_code": "5"}).rows],
+			["Foundation"],
+		)
+		self.assertEqual(get_filter_options(project.name)["codes"], ["1", "2", "3", "4", "5"])
+
+	def test_filter_options(self):
+		dci = self.dci_project()
+		self.assertEqual(
+			get_filter_options(dci.project.name), {"codes": ["1", "2", "3", "4"], "revisions": ["R0", "R1"]}
+		)
+		self.assertEqual(get_filter_options(None), {"codes": [], "revisions": []})
+		self.assertEqual(get_filter_options(self.new_project().name)["revisions"], [])
+		self.assertEqual(revisions_up_to(["R10", "R2", None, ""]), [f"R{n}" for n in range(11)])
+
+		# only the documents the user may read count
+		self.submit(self.answer(self.submit(self.answer(dci.awaiting, "3")), "3"))  # Civil reaches R2
+		self.assertEqual(get_filter_options(dci.project.name)["revisions"], ["R0", "R1", "R2"])
+		frappe.set_user(ENGINEER)  # assigned to Piping only
+		self.assertEqual(get_filter_options(dci.project.name)["revisions"], ["R0", "R1"])
 
 	def test_report_reads_revisions_in_one_query(self):
 		dci = self.dci_project()

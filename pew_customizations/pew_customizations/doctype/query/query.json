@@ -13,6 +13,7 @@
   "task",
   "dci",
   "column_break_qry_1",
+  "status",
   "query_type",
   "priority",
   "escalated_to",
@@ -65,6 +66,16 @@
   {
    "fieldname": "column_break_qry_1",
    "fieldtype": "Column Break"
+  },
+  {
+   "default": "Open",
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Status",
+   "options": "Open\nWorking\nResolved",
+   "reqd": 1
   },
   {
    "fieldname": "query_type",
@@ -140,7 +151,7 @@
  "index_web_pages_for_search": 1,
  "issingle": 0,
  "links": [],
- "modified": "2026-09-11 00:00:00.000000",
+ "modified": "2026-12-07 16:30:00.000000",
  "modified_by": "Administrator",
  "module": "PEW Customizations",
  "name": "Query",
@@ -201,7 +212,20 @@
  "row_format": "Dynamic",
  "sort_field": "creation",
  "sort_order": "DESC",
- "states": [],
+ "states": [
+  {
+   "color": "Red",
+   "title": "Open"
+  },
+  {
+   "color": "Orange",
+   "title": "Working"
+  },
+  {
+   "color": "Green",
+   "title": "Resolved"
+  }
+ ],
  "title_field": "query_description",
  "track_changes": 1
 }

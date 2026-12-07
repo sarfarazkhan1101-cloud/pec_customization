@@ -7,10 +7,16 @@
 // then skips only the office radius check. If this script cannot find the sheet after an HRMS
 // update, nothing is shown and the standard office check applies.
 //
+// It also sends the app's settings request (hrms.api.get_hr_settings) to PEW's version of it, which
+// switches location off for internal employees (not ticked), so the app does not ask them for one.
+// If PEW's request fails, HRMS's own is made instead; the server's rules apply either way.
+//
 // Plain ES2015: this file is served as is, without the build step that transpiles the PWA.
 (function () {
 	const SHEET_TRIGGER = "open-checkin-modal"; // id of the PWA button that opens the check-in sheet
 	const INSERT_PATH = "/api/method/frappe.client.insert";
+	const SETTINGS_PATH = "/api/method/hrms.api.get_hr_settings";
+	const PEW_SETTINGS_PATH = "/api/method/pew_customizations.hr.pwa.get_hr_settings";
 	const ALLOWED_URL = "/api/method/pew_customizations.hr.pwa.client_site_visit_allowed";
 	const FIELD = "pew_client_site_visit";
 	const nativeFetch = window.fetch;
@@ -160,11 +166,41 @@
 		return location;
 	}
 
+	// The request's URL, or null when it cannot be read
+	function urlOf(input) {
+		try {
+			return new URL(typeof input === "string" ? input : input.url, window.location.origin);
+		} catch (e) {
+			return null;
+		}
+	}
+
+	// The URL of the app's settings request (hrms.api.get_hr_settings), else null. The app passes a
+	// string URL.
+	function settingsRequest(input) {
+		if (typeof input !== "string") return null;
+		const url = urlOf(input);
+		return url && url.origin === window.location.origin && url.pathname === SETTINGS_PATH
+			? url
+			: null;
+	}
+
+	// The same settings request, made to PEW's method (same method, headers, body and query). Any
+	// failure there, and HRMS's own request is made as it was.
+	function settingsFetch(url, init, args) {
+		url.pathname = PEW_SETTINGS_PATH;
+		const original = () => nativeFetch.apply(window, args);
+		return nativeFetch
+			.call(window, url.toString(), init)
+			.then((response) => (response.ok ? response : original()))
+			.catch(original);
+	}
+
 	// The parsed body of an Employee Checkin insert, else null.
 	function checkinInsert(input, init) {
 		try {
-			const url = typeof input === "string" ? input : input.url;
-			if (new URL(url, location.origin).pathname !== INSERT_PATH) return null;
+			const url = urlOf(input);
+			if (!url || url.pathname !== INSERT_PATH) return null;
 			if (!init || typeof init.body !== "string") return null;
 			const body = JSON.parse(init.body);
 			return body && body.doc && body.doc.doctype === "Employee Checkin" ? body : null;
@@ -174,16 +210,19 @@
 	}
 
 	window.fetch = function (input, init) {
+		const settingsUrl = settingsRequest(input);
+		if (settingsUrl) return settingsFetch(settingsUrl, init, arguments);
+
 		const body = visit.checked ? checkinInsert(input, init) : null;
 		if (!body) return nativeFetch.apply(window, arguments);
 
 		// retry a reading that failed, e.g. after the employee allowed location access
-		const location =
+		const reading =
 			!visit.location || (visit.result && visit.result.error)
 				? readLocation()
 				: visit.location;
 		showStatus();
-		return location.then((result) => {
+		return reading.then((result) => {
 			body.doc[FIELD] = 1;
 			// no reading: 0, 0, which the server refuses with a clear message
 			body.doc.latitude = result.error ? 0 : result.latitude;

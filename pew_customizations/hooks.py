@@ -133,12 +133,26 @@ doc_events = {
 			"pew_customizations.crm.opportunity.unlink_deleted_project",
 		],
 	},
-	# Client Site Visit (pew_customizations/hr): who may use it, and only HR may grant it
+	# Client Site Visit (pew_customizations/hr): who may use it, and only HR may grant it. Internal
+	# employees (not ticked) check in without a location.
 	"Employee Checkin": {
-		"before_validate": "pew_customizations.hr.employee_checkin.validate_client_site_allowed",
+		"before_validate": [
+			"pew_customizations.hr.employee_checkin.validate_client_site_allowed",
+			"pew_customizations.hr.employee_checkin.drop_internal_location",
+		],
 	},
 	"Employee": {
 		"validate": "pew_customizations.hr.employee_checkin.validate_employee",
+	},
+	# Earnings & Deductions (pew_customizations/hr/salary_breakup.py): the letter edits the breakup the
+	# applicant holds. Presentation only; payroll never reads it.
+	"Appointment Letter": {
+		"onload": "pew_customizations.hr.salary_breakup.onload",
+		"validate": "pew_customizations.hr.salary_breakup.validate",
+		"on_update": "pew_customizations.hr.salary_breakup.update_job_applicant",
+	},
+	"Job Applicant": {
+		"validate": "pew_customizations.hr.salary_breakup.validate",
 	},
 }
 
@@ -151,6 +165,7 @@ after_migrate = [
 	"pew_customizations.crm.setup.after_migrate",
 	"pew_customizations.hr.employee_checkin.after_migrate",
 	"pew_customizations.hr.job_application.after_migrate",
+	"pew_customizations.hr.salary_breakup.after_migrate",
 ]
 
 # Client Site Visit on the Frappe HR check-in (pew_customizations/hr). No HRMS file is changed, and
@@ -177,6 +192,9 @@ doctype_js = {
 	"Customer": "public/js/customer.js",
 	"Lead": "public/js/lead.js",
 	"Task": "public/js/task.js",
+	# one script for both forms; it registers its handlers once
+	"Appointment Letter": "public/js/salary_breakup.js",
+	"Job Applicant": "public/js/salary_breakup.js",
 }
 
 doctype_list_js = {

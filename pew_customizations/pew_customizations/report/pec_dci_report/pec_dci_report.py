@@ -114,6 +114,8 @@ def get_dci_data(filters=None):
 		latest = summarize(task_revisions, closing_codes)
 		if filters.latest_code and latest.code != filters.latest_code:
 			continue
+		if filters.latest_revision and latest.revision != filters.latest_revision:
+			continue
 		if filters.latest_status and latest.status_group != filters.latest_status:
 			continue
 
@@ -178,12 +180,40 @@ def _set_full_names(rows):
 		row.team = ", ".join(full_name(user) for user in dict.fromkeys(row.team) if user)
 
 
+@frappe.whitelist()
+def get_filter_options(project: str | None = None):
+	"""Options of the Latest Code and Latest Revision filters: the Project's own Approval Codes, and
+	R0 up to the highest revision its documents (those the user may read) have reached."""
+	frappe.has_permission("Task", "read", throw=True)
+	if not project:
+		return {"codes": [], "revisions": []}
+	latest_revisions = frappe.get_list(
+		"Task",
+		filters={"project": project, "is_template": 0, "pec_latest_revision": ("is", "set")},
+		fields=["pec_latest_revision"],
+		distinct=True,
+		pluck="pec_latest_revision",
+	)
+	return {
+		"codes": [code.code for code in get_codes(project)],
+		"revisions": revisions_up_to(latest_revisions),
+	}
+
+
+def revisions_up_to(revisions):
+	"""["R0", ... the highest of `revisions`], so a revision no document sits at shows as 0."""
+	numbers = [int(revision[1:]) for revision in revisions if revision and revision[1:].isdigit()]
+	return [f"R{n}" for n in range(max(numbers, default=-1) + 1)]
+
+
 def get_counts(dci):
-	"""Documents per latest Approval Code, plus the ones that have no code yet."""
+	"""Documents per latest Approval Code and per latest revision, plus the ones without a code."""
 	latest_codes = Counter(row.latest_code for row in dci.rows if row.latest_code)
+	latest_revisions = Counter(row.latest_revision for row in dci.rows if row.latest_revision)
 	status_groups = Counter(row.status_group for row in dci.rows)
 	return frappe._dict(
 		codes=[(code, latest_codes[code.code]) for code in dci.codes],
+		revisions=[(revision, latest_revisions[revision]) for revision in revisions_up_to(latest_revisions)],
 		not_submitted=status_groups[NOT_SUBMITTED],
 		awaiting_comments=status_groups[AWAITING_COMMENTS],
 		total=len(dci.rows),
@@ -203,6 +233,10 @@ def get_report_summary(dci):
 			"indicator": "Green" if code.closes_document else "Blue",
 		}
 		for code, count in counts.codes
+	]
+	summary += [
+		{"label": _("Revision {0}").format(revision), "value": count, "datatype": "Int"}
+		for revision, count in counts.revisions
 	]
 	return [
 		*summary,
