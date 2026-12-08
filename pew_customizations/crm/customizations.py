@@ -246,6 +246,11 @@ OPPORTUNITY_PIPELINE_FIELDS = _chain(
 			"fieldtype": "Currency",
 			"options": "currency",
 		},
+		{
+			"fieldname": "pew_pqc_financial_doc",
+			"label": "PQC - Financial Supporting DOC",
+			"fieldtype": "Small Text",
+		},
 		{"fieldname": "pew_pqc_technical", "label": "PQC - Technical", "fieldtype": "Small Text"},
 		_column("pew_stage2_tender_cb2", "Bid Conditions"),
 		{

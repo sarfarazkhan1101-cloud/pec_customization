@@ -144,6 +144,22 @@ class TestSalaryBreakup(IntegrationTestCase):
 		applicant.save()
 		self.assertEqual(totals_of(applicant), (12642, 300, 12342))
 
+	def test_base_is_for_reference_only(self):
+		applicant = self.make_applicant()
+		letter = self.make_letter(applicant.name, [(self.basic, 12642), (self.hra, 5057)], [(self.pt, 208)])
+		letter.pew_salary_base = 50000
+		letter.save()
+
+		letter.reload()
+		self.assertEqual(letter.pew_salary_base, 50000)
+		self.assertEqual(totals_of(letter), (17699, 208, 17491))
+
+		# the applicant keeps the rows and totals, and has no Base field at all
+		applicant.reload()
+		self.assertFalse(applicant.meta.has_field("pew_salary_base"))
+		self.assertEqual(breakup_of(applicant), ([(self.basic, 12642), (self.hra, 5057)], [(self.pt, 208)]))
+		self.assertEqual(totals_of(applicant), (17699, 208, 17491))
+
 	def test_new_letter_writes_its_breakup_to_the_applicant(self):
 		applicant = self.make_applicant()
 		letter = self.make_letter(applicant.name, [(self.basic, 1000), (self.hra, 400)], [(self.pt, 200)])

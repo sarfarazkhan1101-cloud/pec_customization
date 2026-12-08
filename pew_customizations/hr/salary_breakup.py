@@ -19,6 +19,7 @@ Assignment, Salary Slip, Payroll Entry or Employee; Salary Components are only p
 Fields for a print format (on Job Applicant; the letter has the same ones):
   pew_earnings, pew_deductions        rows with salary_component and amount
   pew_total_earnings, pew_total_deductions, pew_net_salary
+The letter alone also has pew_salary_base (Base): for reference only, in no total, never copied.
 
 Custom Fields are created from code (after_migrate), not exported as fixtures, as in job_application.py:
 a fixture for a doctype that does not exist would stop `bench migrate` on a site without HRMS.
@@ -35,8 +36,35 @@ CHILD_DOCTYPE = "PEW Salary Breakup Detail"
 TABLES = {"pew_earnings": "Earning", "pew_deductions": "Deduction"}
 
 
-def _breakup_fields(insert_after):
+def _base_fields():
+	# Appointment Letter only: a Base figure above the tables, for reference. It is in no total, and
+	# nothing reads it or copies it to the Job Applicant.
+	return [
+		{
+			"fieldname": "pew_salary_base",
+			"label": "Base",
+			"fieldtype": "Currency",
+			"options": "currency",
+			"non_negative": 1,
+			"description": "For reference only: not included in the totals.",
+			"insert_after": "pew_salary_breakup_tab",
+		},
+		{
+			"fieldname": "pew_salary_base_column",
+			"fieldtype": "Column Break",
+			"insert_after": "pew_salary_base",
+		},
+		{
+			"fieldname": "pew_salary_tables_section",
+			"fieldtype": "Section Break",
+			"insert_after": "pew_salary_base_column",
+		},
+	]
+
+
+def _breakup_fields(insert_after, with_base=False):
 	# Earnings left and Deductions right, totals below: the layout of the Salary Slip's tab
+	base = _base_fields() if with_base else []
 	return [
 		{
 			"fieldname": "pew_salary_breakup_tab",
@@ -44,12 +72,13 @@ def _breakup_fields(insert_after):
 			"fieldtype": "Tab Break",
 			"insert_after": insert_after,
 		},
+		*base,
 		{
 			"fieldname": "pew_earnings",
 			"label": "Earnings",
 			"fieldtype": "Table",
 			"options": CHILD_DOCTYPE,
-			"insert_after": "pew_salary_breakup_tab",
+			"insert_after": base[-1]["fieldname"] if base else "pew_salary_breakup_tab",
 		},
 		{
 			"fieldname": "pew_salary_breakup_column",
@@ -109,7 +138,7 @@ def _breakup_fields(insert_after):
 
 CUSTOM_FIELDS = {
 	# After the last field of each: a tab of its own at the end of the form
-	"Appointment Letter": _breakup_fields("closing_notes"),
+	"Appointment Letter": _breakup_fields("closing_notes", with_base=True),
 	"Job Applicant": _breakup_fields("upper_range"),
 }
 
